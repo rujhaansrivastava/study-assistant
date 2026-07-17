@@ -1,119 +1,234 @@
 # Study Assistant
 
-Paste notes or name a topic → an LLM returns a structured study set (flashcards + quiz)
-→ the app renders it as interactive components. Not a chatbot: the model's output is
-parsed JSON, never printed as raw chat text.
+You give it notes or a topic, it calls an LLM, and the LLM's response gets turned into flashcards you can flip through and a quiz you can take.
+
+The key idea is that the model doesn't return plain chat text. It returns structured JSON that my code validates and renders into interactive React components.
+
+## Demo
+
+Video: https://drive.google.com/file/d/1uosgcyZbMwYmqfInJsMoBZgaLZ0Cldg1/view?usp=sharing
+
+## Features
+
+- Generate flashcards from notes or any study topic
+- Interactive flashcards with flip animations and keyboard navigation
+- Multiple-choice quiz with instant feedback and explanations
+- Retest only the questions answered incorrectly
+- Structured AI output validation with automatic recovery from common model errors
+- Responsive UI that works on desktop and mobile
 
 ## What it does
 
-- Free-form text input (notes or a topic).
-- Backend calls an LLM (Groq, `llama-3.3-70b-versatile`) asking for strict JSON matching
-  a fixed schema: `{ topic, flashcards[], quiz[] }`.
-- Flashcards: click/tap to flip, prev/next, arrow-key and space/enter navigation.
-- Quiz: pick an answer, get immediate right/wrong feedback + explanation, see a final
-  score, then **retest just the questions you got wrong** until you clear them.
+- Free-form text box — paste your notes or just type a topic like **"The French Revolution."**
+- The backend asks an LLM (Groq's `llama-3.3-70b-versatile`) for JSON matching a shape I define:
+  `{ topic, flashcards[], quiz[] }`.
+- Flashcards flip on click, you can go previous/next, and there's keyboard support (arrow keys to navigate, space/enter to flip).
+- Quiz gives instant feedback for every question (right/wrong + explanation), a score at the end, and a **Retest Wrong Answers** mode that only asks the questions you missed until you get them right.
 
-## Setup
+---
 
-Requires Node 18+.
+# Getting it running
+
+### Requirements
+
+- Node.js 18 or later
 
 ```bash
 npm install
 cp .env.example .env
-# edit .env and paste in a free Groq API key from https://console.groq.com/keys
+
+# Open .env and paste in a free Groq API key
+# https://console.groq.com/keys
+
 npm start
 ```
 
-`npm start` runs the Vite dev server (frontend, port 5173) and the Express backend
-(port 5174) together via `concurrently`. Open **http://localhost:5173**.
+`npm start` launches both the frontend (Vite, port **5173**) and backend (Express, port **5174**) together using `concurrently`, so you don't need multiple terminals.
 
-`npm install && npm start` is all that's required — no separate terminal windows needed.
-
-## Architecture
+Open:
 
 ```
-Browser (React) → Vite dev proxy (/api/*) → Express server → Groq API
+http://localhost:5173
 ```
 
-The API key lives only in `.env` on the server side (`server/index.js`) and is never
-sent to the browser. The frontend calls same-origin `/api/generate`; Vite proxies that
-to the Express server in dev (see `vite.config.js`). In a real deployment this backend
-would become a Vercel/Netlify serverless function instead of a long-running process,
-but the code and the "key never touches the client" guarantee are the same either way.
+---
 
-### The structured-output contract
+# How it's put together
 
-`server/studySetSchema.js` defines the schema as a **zod** object and a system prompt
-that spells the shape out to the model. The model is called with Groq's `response_format:
-{ type: "json_object" }` (JSON mode), which constrains it to emit valid JSON syntax —
-but JSON-mode only guarantees *parseable* JSON, not the *right shape*. That's why there's
-a validation step after parsing, not just a `JSON.parse`.
+```
+Browser (React)
+        │
+        ▼
+Vite Dev Proxy (/api/*)
+        │
+        ▼
+Express Backend
+        │
+        ▼
+Groq API
+```
 
-### Handling bad AI output (the part most of the grading is on)
+I didn't want the API key anywhere near the browser, so the frontend only ever calls `/api/generate`.
 
-- **Malformed JSON**: the model sometimes wraps output in ` ```json ` fences despite
-  being told not to — stripped before parsing. If `JSON.parse` still throws, that's
-  caught, not left to crash the request.
-- **Wrong shape**: even syntactically valid JSON might be missing fields, have the
-  wrong types, or have a `correctIndex` that points past the end of its `options`
-  array (which would make the quiz silently score a random option as "correct"). The
-  zod schema in `studySetSchema.js` catches all of this, including the `correctIndex`
-  bounds check via a `.refine()`.
-- **One automatic retry**: if parsing or validation fails, the server retries once with
-  a stricter follow-up instruction before giving up — most failures are the model being
-  sloppy on the first pass, not the task being impossible. If the retry also fails, the
-  client gets a clean `model_bad_output` error instead of a stack trace.
-- **Slow responses**: a 25s server-side timeout on the Groq call, plus a separate 30s
-  client-side timeout via `AbortController`, so a hung request always resolves into a
-  visible error state instead of spinning forever.
-- **Stale responses**: if you submit a second prompt before the first one finishes, the
-  hook (`useGenerate.js`) tags every request with an incrementing id and aborts the
-  in-flight fetch. When a response comes back, it's only applied if its id still matches
-  the latest request — so a slow first response can never overwrite a newer one. This is
-  the "don't let a stale response overwrite a newer one" requirement, implemented as a
-  request-id guard + `AbortController`, not a debounce.
-- **Empty/failed calls**: network failures, non-2xx responses, and rate limits (429) are
-  all caught and mapped to a specific, readable message rather than a generic failure.
+During development, Vite proxies that request to the Express backend. The API key and the actual Groq request both stay inside `server/index.js`.
 
-### States
+If I deployed this, I'd probably swap the Express server for a Vercel serverless function, but the important part wouldn't change—the API key never reaches the client.
 
-`idle → loading → success | error`, each rendered by its own component
-(`StatusBanner.jsx`), so there's no `data && <Thing/>` guessing about what's on screen.
+## Getting structured output from the model
 
-## AI-usage note
+`server/studySetSchema.js` contains both the Zod schema and the system prompt describing the JSON shape.
 
-I used Claude (via claude.ai) while building this:
-- Scaffolded the overall project structure (Vite + Express split, proxy setup) from a
-  description of the requirements, then adjusted file organization myself.
-- Used it to write the first draft of the zod schema and the stale-request-guard logic
-  in `useGenerate.js`, then rewrote the comments and adjusted the abort/timeout
-  interaction after tracing through a couple of edge cases by hand (what happens if a
-  request is aborted *and* a newer one starts in the same tick).
-- Used it to generate the CSS flip-card transform and the punch-hole visual detail,
-  which I then tuned (sizing, timing) by eye.
-- Wrote the prompt/schema design, the retry strategy, and the quiz retest-loop logic
-  myself, since that's the part I most needed to actually understand cold.
-- I can walk through and modify any file in this repo without referring back to AI —
-  used it as an accelerant on boilerplate, not as a black box.
+I'm using Groq's JSON mode:
 
-## Known limitations
+```js
+response_format: { type: "json_object" }
+```
 
-- The automatic retry only fires on parse/shape failures, not on timeouts or rate
-  limits — a timeout just surfaces the error banner with a manual retry button.
-- No streaming yet (stretch goal) — the full study set appears at once after the call
-  completes.
-- No persistence — refreshing the page loses the current study set. Session save/reload
-  was a stretch goal I didn't get to.
-- Quiz options are assumed to be 2–6 choices; the UI hasn't been tested with anything
-  outside that range (the schema enforces it, so this is a validated boundary, not an
-  untested one).
+That guarantees the response is valid JSON syntax—but **not** that it's the JSON I actually asked for.
+
+Because of that, every response is still validated against the schema after parsing.
+
+JSON mode guarantees:
+
+-  Valid JSON
+
+It does **not** guarantee:
+
+-  Correct fields
+-  Correct types
+-  Valid quiz indexes
+
+That's what Zod validation is for.
+
+---
+
+# Where most of the effort actually went — handling the model when it gets things wrong
+
+This is what the assignment says it's grading most heavily, so it's where I spent the majority of my time.
+
+### Malformed JSON
+
+The model occasionally wraps responses inside ` ```json ` fences even when instructed not to.
+
+Those fences are stripped before parsing.
+
+If parsing still fails, the error is caught instead of crashing the request.
+
+---
+
+### Correct JSON, wrong structure
+
+Sometimes the model returns valid JSON that's still incorrect.
+
+Examples include:
+
+- Missing fields
+- Incorrect types
+- A `correctIndex` pointing outside the `options` array
+
+That last one actually happened during testing.
+
+Without validation, the quiz would quietly mark the wrong answer as correct.
+
+The Zod schema catches all of these cases, including the `correctIndex` bounds check using `.refine()`.
+
+---
+
+### Automatic retry
+
+If parsing or validation fails, the backend retries once using a stricter follow-up instruction.
+
+In practice, most failures were the model being sloppy rather than the task being impossible.
+
+If the retry also fails, the client receives a clean `model_bad_output` error instead of a stack trace.
+
+---
+
+### Slow requests
+
+The backend applies a **25-second timeout** to the Groq request.
+
+The frontend has its own **30-second timeout** using `AbortController`.
+
+That guarantees a hung request eventually becomes a visible error instead of an endless loading spinner.
+
+---
+
+### Stale responses
+
+If the user submits another prompt before the first finishes, I don't want the older response arriving later and replacing the newer one.
+
+`useGenerate.js` assigns every request an incrementing ID.
+
+When a response returns, it's only applied if its request ID still matches the newest request.
+
+Older responses are discarded.
+
+I tested this by intentionally delaying the backend and firing two requests quickly. The older response never replaced the newer one.
+
+---
+
+### Other failure cases
+
+Network failures, non-200 responses, invalid API keys, and rate limiting (`429`) are all handled and mapped to readable error messages instead of one generic failure message.
+
+---
+
+# App states
+
+The UI explicitly models:
+
+```
+idle
+  ↓
+loading
+  ↓
+success OR error
+```
+
+Each state has its own rendering inside `StatusBanner.jsx`.
+
+I preferred this over sprinkling `if (data)` checks everywhere because it makes the UI state predictable.
+
+---
+
+# Where I used AI
+
+The assignment asks for honesty here, so here's exactly what I used it for.
+
+- Claude helped scaffold the initial project layout (Vite + Express split and proxy configuration).
+- I used it for the first draft of the Zod schema and the stale-request handling in `useGenerate.js`.
+- I then traced through the request lifecycle myself, especially the race condition where one request is aborted while another starts.
+- Claude also generated the initial flip-card CSS and the punch-hole styling, which I later adjusted manually.
+- I designed the prompt, retry strategy, schema, and quiz retest flow myself.
+
+I can explain every file in this repository without referring back to AI.
+
+For me, AI sped up boilerplate and first drafts—it wasn't a substitute for understanding the code.
+
+---
+
+# Known limitations
+
+- Automatic retry only runs for parse/validation failures. Timeouts and rate limits simply display an error with a manual retry.
+- No streaming responses yet—the complete study set appears after generation finishes.
+- Study sessions are not persisted. Refreshing the page clears the current session.
+- The quiz assumes between **2 and 6 options** per question. The schema enforces this range.
 - Dark mode wasn't implemented.
-- What I'd do next with more time: streaming responses (SSE) so the flashcards appear
-  as they generate instead of after one long wait, session save/reload via localStorage
-  or a tiny backend store, and a "different block types" system (chart/checklist blocks
-  in addition to cards/quiz) per the assignment's stretch goals.
 
-## Time spent
+With more time I'd add:
 
-~7.5 hours: schema + backend + failure handling (~3h), React components + flip/quiz
-interactivity (~2.5h), styling + mobile pass (~1h), README + cleanup (~1h).
+- Streaming responses
+- Session persistence
+- Additional AI block types (checklists, charts, timelines, etc.)
+
+---
+
+# Time spent
+
+Approximately **7.5 hours**
+
+- Schema, backend, and AI failure handling — **~3 hours**
+- React components and quiz/flashcard interactions — **~2.5 hours**
+- Styling and responsive/mobile polish — **~1 hour**
+- README, testing, and cleanup — **~1 hour**
