@@ -6,7 +6,7 @@ The key idea is that the model doesn't return plain chat text. It returns struct
 
 ## Demo
 
-Video: https://drive.google.com/file/d/1uosgcyZbMwYmqfInJsMoBZgaLZ0Cldg1/view?usp=sharing
+Video: https://drive.google.com/file/d/1osA2_3fPyWLcwuur8hpauRg38rxs1CSA/view?usp=sharing
 
 ## Features
 
